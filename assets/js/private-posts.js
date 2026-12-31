@@ -21,7 +21,7 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
     try {
-      const response = await fetch(root + encodeURIComponent(info.repo) + path, {
+      const response = await (window.DiaryAuth?.apiFetch || fetch)(root + encodeURIComponent(info.repo) + path, {
         headers: { Accept: raw ? "application/vnd.github.raw+json" : "application/vnd.github+json", Authorization: "Bearer " + info.token },
         credentials: "omit", cache: "no-store", signal: controller.signal,
       });

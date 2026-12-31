@@ -722,6 +722,10 @@ h1 {
 body:not([data-author-state="authenticated"]) .writer-page { max-width: 620px; }
 .writer-connection-panel .writer-inline { margin-top: 16px; }
 .writer-connection-panel .advanced-settings { margin-top: 22px; }
+.writer-connection-panel .login-preference { margin: 18px 0; gap: 0; }
+#google-login { margin-top: 14px; min-height: 40px; }
+#github-alternative { border-top: 1px solid var(--line); padding-top: 14px; }
+#github-alternative[open] > summary { margin-bottom: 12px; }
 .writer-heading {
   display: flex;
   align-items: center;

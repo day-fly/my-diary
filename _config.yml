@@ -13,6 +13,7 @@ writer:
   branch: "main"
   private_repo: "my-diary-private"
   private_branch: "main"
+  google_worker: "https://my-diary-google-login.sweet-khg.workers.dev"
 
 markdown: kramdown
 kramdown:

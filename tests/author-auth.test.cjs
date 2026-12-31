@@ -123,6 +123,9 @@ test("other-tab logout clears this tab and BFCache restore rechecks expired cred
   assert.equal(a.d.querySelector("[data-author-only]").hidden, true); a.close();
 });
 
+function writerHTML(googleWorker = "") {
+  return readFileSync("_site/write/index.html", "utf8").replace(/data-google-worker="[^"]*"/, 'data-google-worker="' + googleWorker + '"');
+}
 function runWriter(a) {
   a.w.eval(readFileSync("assets/js/cover-image.js", "utf8"));
   a.w.eval(readFileSync("assets/js/private-posts.js", "utf8"));
@@ -130,7 +133,7 @@ function runWriter(a) {
   a.w.eval(readFileSync("assets/js/writer.js", "utf8"));
 }
 test("direct writer access stays locked, preserves drafts, and unlocks only after verified login", async () => {
-  const a = setup({ html: readFileSync("_site/write/index.html", "utf8"), url: "https://example.test/my-diary/write/", draft: { title: "이어 쓸 글", body: "아직 발행하지 않은 문장" } });
+  const a = setup({ html: writerHTML(), url: "https://example.test/my-diary/write/", draft: { title: "이어 쓸 글", body: "아직 발행하지 않은 문장" } });
   runWriter(a); await flush();
   assert.equal(a.d.querySelector(".writer-workspace").hidden, true);
   assert.equal(a.d.getElementById("post-title").value, "");
@@ -149,11 +152,120 @@ test("direct writer access stays locked, preserves drafts, and unlocks only afte
 test("OAuth callbacks reject mismatched or expired state and verify the exchanged account", async () => {
   for (const mode of ["mismatch", "expired", "valid"]) {
     const pending = { state: "expected", verifier: "verifier", createdAt: Date.now() - (mode === "expired" ? 700000 : 0), clientId: "public-client-id", proxyUrl: "https://oauth.example.test", returnTo: "/my-diary/write/#profile" };
-    const a = setup({ html: readFileSync("_site/write/index.html", "utf8"), url: "https://example.test/my-diary/write/?code=test-code&state=" + (mode === "mismatch" ? "wrong" : "expected"), pending });
+    const a = setup({ html: writerHTML(), url: "https://example.test/my-diary/write/?code=test-code&state=" + (mode === "mismatch" ? "wrong" : "expected"), pending });
     runWriter(a); await flush();
     assert.equal(a.d.querySelector(".writer-workspace").hidden, mode !== "valid");
     assert.equal(a.requests.some(r => r.url === "https://oauth.example.test"), mode === "valid");
     assert.equal(a.w.location.search, "");
     if (mode === "valid") assert.equal(a.w.location.hash, "#profile"); a.close();
   }
+});
+
+const worker = "https://writer.example.test";
+const googleSession = "diary-google.12345678-abcd-abcd-abcd-123456789abc";
+function googleWriter({ status = 200, config = true } = {}) {
+  const html = writerHTML(worker);
+  const a = setup({ html, url: "https://example.test/my-diary/write/" });
+  const calls = [];
+  a.w.google = { accounts: { id: {
+    initialize: settings => { a.settings = settings; },
+    renderButton: el => { el.textContent = "Google 로그인"; },
+  } } };
+  const direct = a.w.fetch;
+  a.w.fetch = async (url, options = {}) => {
+    calls.push({ url, options });
+    if (url === worker + "/google/config") return response({ clientId: "web-client" }, config ? 200 : 503);
+    if (url === worker + "/google/session") return response({ token: googleSession }, status);
+    if (url.startsWith(worker + "/google/github/")) {
+      assert.equal(options.headers.Authorization, "Bearer " + googleSession);
+      const path = url.slice((worker + "/google/github").length);
+      if (path.endsWith("my-diary-private")) return response({ private: true, owner: { login: "day-fly" }, permissions: { push: true } });
+      if (path.includes("/contents/")) return options.method === "PUT" ? response({ content: { sha: "post" } }) : response({}, 404);
+      return direct("https://api.github.com" + path, options);
+    }
+    return direct(url, options);
+  };
+  runWriter(a);
+  return { a, calls };
+}
+
+test("Google sign-in opens the writer, routes private checks and publishing through the Worker, and revokes on logout", async t => {
+  const { a, calls } = googleWriter(); t.after(a.close); await flush();
+  const el = id => a.d.getElementById(id);
+  assert.equal(a.settings.client_id, "web-client");
+  assert.equal(el("github-alternative").open, false);
+  assert.equal(el("google-login").hidden, false);
+  el("remember-token").checked = true;
+  await a.settings.callback({ credential: "google-id-only" }); await flush();
+  assert.equal(a.d.querySelector(".writer-workspace").hidden, false);
+  assert.equal(el("gh-token").value, "");
+  assert.equal(JSON.parse(a.w.localStorage.getItem(configKey)).token, googleSession);
+  assert.equal(a.w.sessionStorage.getItem(sessionKey).includes("google-id-only"), false);
+  const info = a.w.DiaryAuth.getConnection();
+  assert.equal((await a.w.DiaryPrivate.check(info)).repo, "my-diary-private");
+  el("post-title").value = "구글 로그인 테스트";
+  el("post-body").value = "테스트";
+  el("post-date").value = "2026-01-01T12:00";
+  el("publish-post").click(); await flush();
+  assert.ok(calls.some(c => c.url.startsWith(worker + "/google/github/repos/day-fly/my-diary/contents/_posts/") && c.options.method === "PUT"));
+  assert.equal(calls.some(c => c.url.startsWith("https://api.github.com/")), false);
+  el("remember-token").click(); await flush();
+  assert.equal(JSON.parse(a.w.localStorage.getItem(configKey)).token, undefined);
+  assert.equal(JSON.parse(a.w.sessionStorage.getItem(sessionKey)).token, googleSession);
+  el("oauth-logout").click(); await flush();
+  assert.ok(calls.some(c => c.options.method === "DELETE" && c.options.headers.Authorization === "Bearer " + googleSession));
+  assert.equal(a.w.sessionStorage.getItem(sessionKey), null);
+  assert.equal(a.d.querySelector(".writer-workspace").hidden, true);
+});
+
+test("Google denial keeps drafts locked and unavailable setup leaves GitHub usable", async t => {
+  const { a, calls } = googleWriter({ status: 403 }); t.after(a.close); await flush();
+  await a.settings.callback({ credential: "wrong-user" }); await flush();
+  assert.match(a.d.getElementById("author-status").textContent, /작성자 Google 계정/);
+  assert.equal(a.d.querySelector(".writer-workspace").hidden, true);
+  assert.equal(a.w.sessionStorage.getItem(sessionKey), null);
+  assert.equal(calls.length, 2);
+  const { a: fallback } = googleWriter({ config: false }); t.after(fallback.close); await flush();
+  assert.equal(fallback.d.getElementById("github-alternative").open, true);
+  assert.equal(fallback.d.getElementById("google-login").hidden, true);
+  fallback.d.getElementById("gh-token").value = token;
+  fallback.d.getElementById("save-config").click(); await flush();
+  assert.equal(fallback.w.DiaryAuth.isAuthorized(connection), true);
+});
+
+test("saved Google sessions never reach GitHub directly, even when Worker configuration is removed", async t => {
+  const a = setup({ saved: { ...connection, token: googleSession } }); t.after(a.close);
+  await a.w.DiaryAuth.ready;
+  assert.equal(a.requests.length, 0);
+  assert.equal(a.w.DiaryAuth.getConnection(), null);
+});
+
+test("GitHub OAuth remembers the original opt-in across redirects", async t => {
+  const pending = { state: "expected", verifier: "verifier", createdAt: Date.now(), clientId: "public-client-id", proxyUrl: "https://oauth.example.test", remember: true };
+  const a = setup({ html: writerHTML(), url: "https://example.test/my-diary/write/?code=code&state=expected", pending });
+  t.after(a.close); runWriter(a); await flush();
+  assert.equal(JSON.parse(a.w.localStorage.getItem(configKey)).token, token);
+  assert.equal(a.d.getElementById("remember-token").checked, true);
+});
+
+test("returning Google author skips the sign-in button but still verifies the session and repository", async t => {
+  const a = setup({ html: writerHTML(worker), url: "https://example.test/my-diary/write/" });
+  t.after(a.close);
+  await a.w.DiaryAuth.ready;
+  a.w.localStorage.setItem(configKey, JSON.stringify({ ...connection, token: googleSession }));
+  const requests = [];
+  const direct = a.w.fetch;
+  a.w.fetch = async (url, options) => {
+    if (url.endsWith("/posts.json")) return direct(url, options);
+    requests.push(url);
+    assert.equal(options.headers.Authorization, "Bearer " + googleSession);
+    return direct(url.replace(worker + "/google/github", "https://api.github.com"), options);
+  };
+  a.w.DiaryAuth.ready = a.w.DiaryAuth.check();
+  runWriter(a); await flush();
+  assert.deepEqual(requests, [worker + "/google/github/user", worker + "/google/github/repos/day-fly/my-diary"]);
+  assert.equal(a.d.getElementById("remember-token").checked, true);
+  assert.equal(a.d.querySelector(".writer-workspace").hidden, false);
+  assert.equal(a.d.getElementById("gh-token").value, "");
+  assert.equal(a.d.querySelector('script[src*="accounts.google.com"]'), null);
 });

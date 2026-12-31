@@ -1,0 +1,15 @@
+name = "my-diary-google-login"
+main = "google.js"
+compatibility_date = "2026-02-28"
+
+[vars]
+# e.g. https://username.github.io
+ALLOWED_ORIGIN = "https://day-fly.github.io"
+
+[[durable_objects.bindings]]
+name = "WRITER_SESSIONS"
+class_name = "WriterSessions"
+
+[[migrations]]
+tag = "writer-sessions-v1"
+new_sqlite_classes = ["WriterSessions"]

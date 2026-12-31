@@ -669,57 +669,58 @@
       oauthClientIdInput.value = config.oauthClientId || "";
     if (oauthProxyUrlInput)
       oauthProxyUrlInput.value = config.oauthProxyUrl || "";
-    try {
-      var session = JSON.parse(
-        sessionStorage.getItem("myDiaryWriterSessionV1") || "null",
-      );
-      if (
-        session &&
-        session.owner === ownerInput.value &&
-        session.repo === repoInput.value &&
-        session.branch === branchInput.value
-      )
-        tokenInput.value = session.token;
-    } catch (_) {}
-    if (config.token && config.owner === ownerInput.value && config.repo === repoInput.value && (config.branch || "main") === branchInput.value) {
-      tokenInput.value = config.token;
-      rememberTokenInput.checked = true;
-    }
   }
 
+  // Credentials belong to DiaryAuth. Saving a post must never change login persistence.
   function saveConfig() {
-    var config = {
-      owner: ownerInput.value.trim(),
-      repo: repoInput.value.trim(),
-      branch: branchInput.value.trim() || "main",
-      oauthClientId: oauthClientIdInput ? oauthClientIdInput.value.trim() : "",
-      oauthProxyUrl: oauthProxyUrlInput
-        ? normalizeUrl(oauthProxyUrlInput.value)
-        : "",
-    };
-    var verified = window.DiaryAuth && window.DiaryAuth.isAuthorized({ owner: config.owner, repo: config.repo, branch: config.branch, token: tokenInput.value.trim() });
-    if (rememberTokenInput.checked && verified) {
-      config.token = tokenInput.value.trim();
-    }
+    var config = getStoredConfig();
+    config.oauthClientId = oauthClientIdInput.value.trim();
+    config.oauthProxyUrl = normalizeUrl(oauthProxyUrlInput.value);
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); }
+    catch (_) { setOAuthStatus("이 브라우저에서는 GitHub 간편 로그인 설정을 기억할 수 없어요.", "status-error"); }
+  }
+
+  async function setupGoogleLogin() {
+    var auth = window.DiaryAuth;
+    if (!auth?.googleBase || auth.getConnection()) return;
+    var button = document.getElementById("google-login");
+    if (button.dataset.started) return;
+    button.dataset.started = "true";
+    var status = document.getElementById("google-login-status");
+    var fallback = document.getElementById("github-alternative");
+    fallback.open = false;
+    status.hidden = false;
+    status.textContent = "Google 로그인 버튼을 불러오고 있어요…";
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-      sessionStorage.setItem(
-        "myDiaryWriterSessionV1",
-        JSON.stringify({
-          owner: config.owner,
-          repo: config.repo,
-          branch: config.branch,
-          token: verified ? tokenInput.value.trim() : "",
-        }),
-      );
-      updateConnectionState();
-      return true;
+      var result = await requestJson(auth.googleBase + "/config", { credentials: "omit", cache: "no-store", redirect: "error" });
+      if (!result.response.ok || !result.payload?.clientId) throw new Error();
+      if (!window.google?.accounts?.id) await new Promise(function (resolve, reject) {
+        var script = document.createElement("script");
+        var timeout = setTimeout(reject, 10000);
+        script.src = "https://accounts.google.com/gsi/client";
+        script.async = true;
+        script.onload = function () { clearTimeout(timeout); resolve(); };
+        script.onerror = function () { clearTimeout(timeout); reject(); };
+        document.head.appendChild(script);
+      });
+      window.google.accounts.id.initialize({
+        client_id: result.payload.clientId,
+        callback: async function (response) {
+          if (!response.credential || auth.getConnection() || auth.getState().status === "checking") return;
+          setOAuthStatus("", "status-info");
+          if (await auth.googleLogin(response.credential, rememberTokenInput.checked)) {
+            if (window.location.hash === "#profile") document.getElementById("profile").scrollIntoView({ block: "start" });
+            else titleInput.focus();
+          }
+        },
+      });
+      button.hidden = false;
+      window.google.accounts.id.renderButton(button, { type: "standard", size: "large", text: "signin_with", locale: "ko" });
+      status.hidden = true;
     } catch (_) {
-      setStatus(
-        "브라우저 저장 공간을 사용할 수 없어 연결 정보를 기억하지 못합니다. 현재 창에서는 계속 작성할 수 있어요.",
-        "status-error",
-      );
-      return false;
+      status.textContent = "Google 로그인을 불러오지 못했어요. 새로고침하거나 GitHub로 로그인해 주세요.";
+      fallback.open = true;
+      button.hidden = true;
     }
   }
 
@@ -860,12 +861,15 @@
     try {
       return await Promise.race([
         (async function () {
-          var response = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+          var response = await (window.DiaryAuth?.apiFetch || fetch)(url, Object.assign({}, options, { signal: controller.signal }));
           if (controller.signal.aborted) throw new Error("Expired request");
           var payload = (response.headers.get("content-type") || "").includes("application/json") ? await response.json() : await response.text();
           if (controller.signal.aborted) throw new Error("Expired request");
           if (!response.ok && response.status !== 404) {
-            if (response.status === 401) window.DiaryAuth?.logout();
+            if (response.status === 401 && options?.headers?.Authorization) {
+              var active = window.DiaryAuth?.getConnection();
+              if (active && options.headers.Authorization === "Bearer " + active.token) window.DiaryAuth.logout();
+            }
             throw Object.assign(new Error(payload?.message || "HTTP " + response.status), { httpStatus: response.status, retryable: response.status >= 500 || response.status === 408 || response.status === 429 });
           }
           return { response: response, payload: payload };
@@ -1211,7 +1215,8 @@
     var owner = ownerInput.value.trim();
     var repo = repoInput.value.trim();
     var branch = branchInput.value.trim() || "main";
-    var token = tokenInput.value.trim();
+    var session = window.DiaryAuth?.getConnection();
+    var token = session?.google ? session.token : tokenInput.value.trim();
     var info = { owner: owner, repo: repo, branch: branch, token: token };
     if (!window.DiaryAuth || !window.DiaryAuth.isAuthorized(info)) {
       document.getElementById("connection").open = true;
@@ -1305,6 +1310,7 @@
         JSON.stringify({
           state: state,
           verifier: verifier,
+          remember: rememberTokenInput.checked,
           createdAt: Date.now(),
           clientId: clientId,
           proxyUrl: proxyUrl,
@@ -1413,7 +1419,7 @@
         redirectUri: redirectUri(),
       });
 
-      tokenInput.value = exchanged.access_token;
+      rememberTokenInput.checked = pending.remember === true;
       if (pending.returnTo) {
         var returnUrl = new URL(pending.returnTo, window.location.origin);
         if (returnUrl.origin === window.location.origin && returnUrl.pathname === window.location.pathname)
@@ -2269,8 +2275,13 @@
   }
   function updateConnectionState() {
     var authState = window.DiaryAuth ? window.DiaryAuth.getState() : { status: "guest" };
+    var active = authState.status === "authenticated";
+    if (!busy) rememberTokenInput.disabled = authState.status === "checking";
+    document.getElementById("remember-help").textContent = active
+      ? (rememberTokenInput.checked ? "로그아웃하거나 로그인이 만료될 때까지 유지해요." : "현재 탭에서만 로그인 상태를 유지해요.")
+      : (window.DiaryAuth?.googleBase ? "개인 기기에서만 선택하세요. Google 로그인은 최대 30일간 유지돼요." : "나만 쓰는 기기에서 선택하세요. 다음에 열 때 다시 로그인할 필요가 없어요.");
     document.getElementById("connection-state").textContent =
-      authState.status === "authenticated" ? "@" + authState.login + " 로그인됨" : authState.status === "checking" ? "계정 확인 중…" : authState.temporary ? "연결 확인이 필요해요" : "로그인이 필요해요";
+      active ? (authState.google ? "Google 로그인됨" : "@" + authState.login + " 로그인됨") : authState.status === "checking" ? "계정 확인 중…" : authState.temporary ? "연결 확인이 필요해요" : "로그인이 필요해요";
     document.getElementById("oauth-ready-action").hidden = !(oauthClientIdInput.value.trim() && oauthProxyUrlInput.value.trim());
   }
   function setBusy(value) {
@@ -2420,7 +2431,7 @@
       ) {
         postListSelect.value = requested;
         document.getElementById("manage").open = true;
-        if (tokenInput.value.trim()) await loadSelectedPost();
+        if (ensureConnectionInfo()) await loadSelectedPost();
         else
           setStatus(
             "수정할 글을 선택했어요. 계정 연결 후 ‘선택 글 불러오기’를 눌러주세요.",
@@ -2623,6 +2634,19 @@
     context:function(){return {path:currentPostPathInput.value,sha:loadedSha,visibility:loadedVisibility};},
     apply:function(markdown){var parsed=parseMarkdown(markdown);titleInput.value=parsed.data.title||"";bodyInput.value=parsed.body.replace(/^\n+/,"");loadedFrontMatter=parsed.frontMatter;coverUrlInput.value=parsed.data.cover||"";autoCoverInput.checked=parsed.data.cover_auto!=="false";coverPosition(parsed.data.cover_x??50,parsed.data.cover_y??50);if(parsed.data.date){var date=new Date(parsed.data.date);if(!Number.isNaN(date.getTime()))dateInput.value=formatDatetimeLocal(date);}savedGallery=[];galleryInput.value="";coverInput.value="";cloudDraftId=null;cloudDraftSha=null;cloudSnapshot="";updatePreview();saveDraft();showEditor(true);document.querySelector(".writing-sheet").scrollIntoView({block:"start",behavior:"smooth"});}
   });
+  rememberTokenInput.addEventListener("change", async function () {
+    var auth = window.DiaryAuth;
+    if (!auth?.getConnection()) return;
+    rememberTokenInput.disabled = true;
+    var changed = await auth.setRemember(rememberTokenInput.checked);
+    rememberTokenInput.disabled = busy;
+    if (!auth.getConnection()) return;
+    if (!changed) {
+      rememberTokenInput.checked = auth.remembered();
+      setOAuthStatus("로그인 유지 설정을 바꾸지 못했어요. 연결과 브라우저 저장 공간을 확인해 주세요.", "status-error");
+    } else setOAuthStatus("", "status-info");
+    updateConnectionState();
+  });
   if (saveConfigButton) saveConfigButton.addEventListener("click", connectWriter);
   document.getElementById("writer-retry").addEventListener("click", function () { if (!busy && retrySave) retrySave(); });
   document.getElementById("open-local-drafts").addEventListener("click", function () { document.getElementById("local-drafts").open = true; });
@@ -2716,7 +2740,9 @@
     statusElement.hidden = !info;
     document.getElementById("writer-retry").hidden = !info || !retrySave;
     if (info) {
-      tokenInput.value = info.token;
+      rememberTokenInput.disabled = false;
+      tokenInput.value = info.google ? "" : info.token;
+      rememberTokenInput.checked = !!window.DiaryAuth.remembered?.();
       if (!workspaceInitialized) {
         workspaceInitialized = true;
         if (!dateInput.value) dateInput.value = formatDatetimeLocal(new Date());
@@ -2766,7 +2792,11 @@
         workspaceInitialized = false;
       }
       document.getElementById("connection").open = true;
-      if (window.DiaryAuth && window.DiaryAuth.getState().status === "guest") tokenInput.value = "";
+      if (authState?.status === "guest") {
+        tokenInput.value = "";
+        rememberTokenInput.checked = false;
+      }
+      if (authState?.status !== "checking" && !authState?.temporary) setupGoogleLogin();
     }
     updateConnectionState();
   }

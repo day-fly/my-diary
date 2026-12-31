@@ -34,7 +34,7 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-      const response = await fetch(url, { headers: token ? {Accept:'application/vnd.github+json',Authorization:'Bearer '+token} : {}, cache:'no-store', credentials:'omit', signal:controller.signal });
+      const response = await (window.DiaryAuth?.apiFetch || fetch)(url, { headers: token ? {Accept:'application/vnd.github+json',Authorization:'Bearer '+token} : {}, cache:'no-store', credentials:'omit', signal:controller.signal });
       if (!response.ok) throw new Error('Unable to check publication');
       return await response.json();
     } finally { clearTimeout(timeout); }

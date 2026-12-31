@@ -14,13 +14,25 @@ permalink: /write/
     <summary><span>작성자 계정</span><span class="summary-note" id="connection-state">로그인이 필요해요</span></summary>
     <p id="author-status" class="writer-status" role="status" data-author-status>작성자 계정으로 로그인해 주세요.</p>
     <button type="button" class="btn-light" data-auth-retry hidden>연결 다시 확인</button>
-    <div class="writer-fields"><label>GitHub 로그인 키<input id="gh-token" type="password" placeholder="기존 발행에 사용하던 GitHub 토큰" autocomplete="off" spellcheck="false" /><span class="writer-tip">@{{ site.writer.owner }} 계정의 이 블로그 발행용 토큰을 사용하세요.</span></label><label class="writer-check"><input id="remember-token" type="checkbox" /> 이 기기에 로그인 정보 기억하기 (개인 기기에서만)</label></div>
-    <div class="writer-inline"><button id="save-config" type="button" class="btn-strong">로그인</button><button id="oauth-logout" type="button" class="btn-light" data-author-only hidden>로그아웃</button></div>
+    <div id="writer-login-options" data-guest-only>
+      <div id="google-login" hidden></div>
+      <p class="writer-help" id="google-login-status" role="status" hidden></p>
+    </div>
+    <div class="writer-fields login-preference">
+      <label class="writer-check"><input id="remember-token" type="checkbox" /> 이 브라우저에서 로그인 유지</label>
+      <span class="writer-tip" id="remember-help">나만 쓰는 기기에서 선택하세요. 다음에 열 때 다시 로그인할 필요가 없어요.</span>
+    </div>
+    <button id="oauth-logout" type="button" class="btn-light" data-author-only hidden>로그아웃</button>
+    <details id="github-alternative" data-guest-only open>
+      <summary>GitHub로 로그인하기</summary>
+      <div class="writer-fields"><label>GitHub 로그인 키<input id="gh-token" type="password" placeholder="기존 발행에 사용하던 GitHub 토큰" autocomplete="off" spellcheck="false" /><span class="writer-tip">@{{ site.writer.owner }} 계정의 이 블로그 발행용 토큰을 사용하세요.</span></label></div>
+      <button id="save-config" type="button" class="btn-strong">로그인</button>
     <input id="gh-owner" type="hidden" /><input id="gh-repo" type="hidden" /><input id="gh-branch" type="hidden" />
     <div id="oauth-ready-action" class="writer-inline" hidden><button id="oauth-login" type="button" class="btn-light">GitHub로 로그인</button></div>
     <details class="advanced-settings"><summary>GitHub 간편 로그인 설정</summary>
       <p class="writer-help">GitHub 간편 로그인을 연결해 둔 경우에만 입력하세요.</p>
       <div class="writer-fields writer-fields-two"><label>OAuth Client ID<input id="oauth-client-id" type="text" placeholder="GitHub OAuth App의 Client ID" autocomplete="off" /></label><label>OAuth Proxy URL<input id="oauth-proxy-url" type="url" placeholder="https://your-worker.workers.dev" autocomplete="off" /></label></div>
+    </details>
     </details>
     <p id="oauth-status" class="writer-status" aria-live="polite"></p>
   </details>
